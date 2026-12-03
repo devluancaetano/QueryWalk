@@ -1,4 +1,4 @@
-from config import DATA_CSV
+from .config import DATA_CSV
 import pandas as pd
 
 print("Arquivo CSV:", DATA_CSV)

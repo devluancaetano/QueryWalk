@@ -1,27 +1,49 @@
 import os
+import re
 from pathlib import Path
 from dotenv import load_dotenv
-from groq import Groq
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 ENV_PATH = PROJECT_ROOT / ".env"
 load_dotenv(ENV_PATH, override=True)
 
-# APIkey
-key = os.getenv("GROQ_API_KEY")
+MODELS = ("llama-3.3-70b-versatile", "llama-3.1-8b-instant")
 
-if not key and ENV_PATH.exists():
-    for line in ENV_PATH.read_text(encoding="utf-8").splitlines():
-        if line.strip().startswith("GROQ_API_KEY="):
-            key = line.split("=", 1)[1].strip()
-            break
+_client = None
 
-if not key:
-    raise RuntimeError(
-        f"GROQ_API_KEY não encontrado. Verifique {ENV_PATH} ou defina a variável de ambiente."
-    )
 
-client = Groq(api_key=key)
+def _get_api_key() -> str:
+    key = os.getenv("GROQ_API_KEY")
+    if not key and ENV_PATH.exists():
+        for line in ENV_PATH.read_text(encoding="utf-8").splitlines():
+            if line.strip().startswith("GROQ_API_KEY="):
+                key = line.split("=", 1)[1].strip()
+                break
+    if not key:
+        raise RuntimeError(
+            f"GROQ_API_KEY não encontrado. Verifique {ENV_PATH} ou defina a variável de ambiente."
+        )
+    return key
+
+
+def _get_client():
+    """Create the Groq client lazily, so importing this module never needs a key."""
+    global _client
+    if _client is None:
+        from groq import Groq
+
+        _client = Groq(api_key=_get_api_key())
+    return _client
+
+
+def clean_sql(text: str) -> str:
+    """Strip Markdown code fences and stray whitespace from an LLM answer."""
+    text = text.strip()
+    match = re.search(r"```(?:sql)?\s*(.*?)```", text, flags=re.DOTALL | re.IGNORECASE)
+    if match:
+        text = match.group(1)
+    return text.strip().rstrip(";").strip() + ";"
+
 
 SCHEMA = """
 Tabela: transactions
@@ -47,7 +69,9 @@ Use o schema abaixo:
 """
 
 def question_to_sql(question: str) -> str:
-    for model in ("llama-3.1-70b-versatile", "llama-3.1-8b-instant"):
+    client = _get_client()
+    last_err = None
+    for model in MODELS:
         try:
             resp = client.chat.completions.create(
                 model=model,
@@ -57,7 +81,7 @@ def question_to_sql(question: str) -> str:
                 ],
                 temperature=0,
             )
-            return resp.choices[0].message.content.strip()
+            return clean_sql(resp.choices[0].message.content)
         except Exception as e:
             last_err = e
     raise last_err
