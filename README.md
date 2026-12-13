@@ -1,272 +1,118 @@
-# QueryWalk | NL → SQL
+# QueryWalk
 
-## 1. Contexto
-Este projeto implementa um agente local capaz de responder perguntas de negócio em linguagem natural usando um modelo de linguagem e um dataset de transações da CloudWalk (CSV).  
-O usuário pode perguntar, por exemplo: “Qual produto tem maior TPV?” e receber automaticamente a geração do SQL, execução da consulta, KPIs, visualizações e explicações em texto.
+[![CI](https://github.com/devluancaetano/QueryWalk/actions/workflows/ci.yml/badge.svg)](https://github.com/devluancaetano/QueryWalk/actions/workflows/ci.yml)
+![Python](https://img.shields.io/badge/python-3.12-blue)
+![Streamlit](https://img.shields.io/badge/UI-Streamlit-ff4b4b)
+![DuckDB](https://img.shields.io/badge/DB-DuckDB-fff000)
 
-O agente é entregue como uma aplicação web local construída em Python e Streamlit.
+**Ask business questions in plain language and get SQL, results, charts and an explanation back.**
 
----
+QueryWalk is a local analytics agent built on a payments-transactions dataset. You type a question
+such as *"Which product has the highest TPV?"*. An LLM turns it into SQL, DuckDB runs it, and the
+app shows the result as a table, KPIs, an automatic chart and a short written explanation. A second
+page watches daily KPIs and flags segments whose volume moves unusually.
 
-## 2. Metodologia e Arquitetura
+![QueryWalk answering "Which product has the highest TPV?"](docs/screenshots/02-sql-and-result.png)
 
-### 2.1 Fluxo Geral
-1. O usuário envia uma pergunta em linguagem natural.  
-2. O módulo NL → SQL identifica métricas, entidades, segmentos e filtros mencionados.  
-3. A pergunta é convertida em uma query SQL válida.  
-4. A consulta é executada no banco local.  
-5. O resultado é exibido como:
-   - tabela de dados  
-   - KPIs de negócio (TPV, Average Ticket, contagens)  
-   - visualizações automáticas  
-   - explicação em linguagem natural  
-6. (Opcional) O SQL gerado também é exibido.
+## Features
 
----
+- **Natural language → SQL**: schema-aware prompts sent to Llama 3 on Groq.
+- **Safe execution**: generated SQL runs on a **read-only** DuckDB connection, so the model can never change data.
+- **Business KPIs**: TPV (total payment volume) and average ticket, segmented by entity, product, payment method, installments and price tier.
+- **Automatic charts**: the chart type (bar, line, area, pie) is chosen from the shape of the result.
+- **Performance alerts**: daily TPV, transactions and ticket compared with D-1, D-7 and D-30, plus z-score anomaly detection per segment.
 
-### 2.2 Arquitetura Geral
-![img_23.png](img_23.png)
+## Architecture
 
----
-
-### 2.3 Decisões Técnicas
-- Python pela velocidade de prototipação e ecossistema robusto de IA e dados  
-- Streamlit para UI simples, rápida e responsiva  
-- Pandas + DuckDB/SQLite para consultas analíticas eficientes  
-- LLMs (OpenAI ou outros) para conversão NL→SQL e explicações
-- ChatGPT 5.1 para suporte ao desenvolvimento, otimização, estilização e entendimento de tópicos não dominados
-- Plotly/Altair para gráficos dinâmicos  
-
----
-
-## 3. Funcionalidades de Negócio Implementadas
-
-### 3.1 NL → SQL (Linguagem Natural para SQL)
-O agente interpreta e converte perguntas como:
-- “Qual produto tem maior TPV?”  
-- “Como o TPV varia por dia da semana?”  
-- “Qual segmento tem maior Average Ticket?”
-
-As queries geradas respeitam o schema do dataset original (day, entity, product, price_tier, anticipation_method, nitro_or_d0, payment_method, installments, amount_transacted, quantity_transactions, quantity_of_merchants).
-
----
-
-### 3.2 KPIs de Negócio
-
-#### TPV (Total Payment Volume)  
-`SUM(amount_transacted)`
-
-#### Average Ticket  
-`amount_transacted / quantity_transactions`
-
-KPIs exibidos:
-- soma  
-- média  
-- total de linhas  
-
----
-
-### 3.3 Segmentações Requeridas
-O agente suporta segmentações e gráficos por:
-- entity (individual, business)  
-- product  
-- payment_method  
-
-Exemplos:
-- “TPV por product”  
-- “Average Ticket por payment_method”  
-
----
-
-### 3.4 Comparações
-O sistema oferece comparações como:
-- produtos entre si  
-- performance entre métodos de pagamento  
-- comparação individuals vs businesses  
-
----
-
-### 3.5 Insights Transacionais
-
-#### Parcelas (Installments)
-O agente responde perguntas relacionadas ao impacto das parcelas em:
-- TPV  
-- quantidade de transações  
-- ticket médio  
-
-#### Price Tier
-Também permite consultar diferenças de performance por níveis de preço.
-
----
-
-### 3.6 Recursos Opcionais (Implementados)
-- Geração automática de gráficos  
-  (bar, line, area, pie e auto)  
-- Exibição do SQL gerado  
-- Explicação textual automática  
-
----
-
-## 4. Exemplos de Perguntas e Resultados
-
-### Exemplo 1 — “Qual produto tem maior TPV?”
-
-**SQL gerado (exemplo):**
-```sql
-SELECT product, SUM(amount_transacted) AS tpv
-FROM transactions
-GROUP BY product
-ORDER BY tpv DESC;
+```mermaid
+flowchart LR
+    U[User question] --> UI[Streamlit UI<br/>app.py]
+    UI --> NL[nl_to_sql.py<br/>LLM via Groq]
+    NL -->|SQL| EX[sql_executor.py<br/>read-only DuckDB]
+    CSV[(Transactions CSV)] -->|etl.py on first run| DB[(cloudwalk.duckdb)]
+    EX --> DB
+    EX -->|DataFrame| CH[charts.py]
+    EX -->|DataFrame| XP[explain.py]
+    CH --> UI
+    XP --> UI
+    DB --> AL[alerts.py<br/>z-score alerts] --> AP[Alerts page]
 ```
 
-### Resultado inclui:
-- tabela agrupada  
-- KPIs de TPV  
-- gráfico automático  
-- explicação em linguagem natural  
+| Module | Responsibility |
+|---|---|
+| `src/etl.py` | Loads and type-casts the CSV into a `transactions` table |
+| `src/nl_to_sql.py` | Prompts the LLM with the schema and cleans the returned SQL |
+| `src/sql_executor.py` | Builds the database on first run and executes queries read-only |
+| `src/charts.py` | Picks and renders a Plotly chart for any result |
+| `src/explain.py` | Writes a short explanation and an automatic insight |
+| `src/alerts.py` | Daily KPI deltas and per-segment anomaly detection |
 
----
+## Getting started
 
-### Exemplo 2 — “Como o TPV varia por dia da semana?”
-```sql
+**Requirements:** Python 3.12 and a free [Groq API key](https://console.groq.com/keys).
 
-SELECT day, SUM(amount_transacted) AS tpv FROM transactions GROUP BY day
-```
-**Gera:**
-- agrupamento por weekday  
-- gráfico de linha ou barra  
-- explicação textual da variação  
-
----
-
-## 5. Como Executar o Projeto
-
-### Passo 1 — Instalar dependências
 ```bash
+git clone https://github.com/devluancaetano/QueryWalk.git
+cd QueryWalk
+python -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
+
+cp .env.example .env        # then paste your GROQ_API_KEY
 ```
-### Passo 2 — Instalar dependências
+
+The dataset is not redistributed in this repository. Place your copy at
+`data/Operations_analyst_data.csv`. It needs these columns: `day, entity, product, price_tier,
+anticipation_method, nitro_or_d0, payment_method, installments, amount_transacted,
+quantity_transactions, quantity_of_merchants`.
+
 ```bash
 streamlit run app.py
 ```
-### Passo 3 - Adicionar o dataset na raiz do projeto
+
+The DuckDB file is built automatically on the first query. To rebuild it by hand, run `python -m src.etl`.
+
+## Example questions
+
+| Question | Generated SQL |
+|---|---|
+| Which product has the highest TPV? | `SELECT product, SUM(amount_transacted) AS total FROM transactions GROUP BY product ORDER BY total DESC LIMIT 1;` |
+| Compare TPV by product | `SELECT product, SUM(amount_transacted) FROM transactions GROUP BY product;` |
+| Average ticket by payment method | `SELECT payment_method, SUM(amount_transacted) / SUM(quantity_transactions) AS avg_ticket FROM transactions GROUP BY payment_method;` *(illustrative)* |
+
+<details>
+<summary>More screenshots</summary>
+
+**Home**
+![Home](docs/screenshots/01-home.png)
+
+**TPV by product**
+![TPV by product](docs/screenshots/03-tpv-by-product.png)
+
+**Performance alerts**
+![Alerts](docs/screenshots/04-alerts.png)
+
+</details>
+
+## Running the tests
+
 ```bash
-Operations_analyst_data.csv
+pip install -r requirements-dev.txt
+python -m pytest
 ```
----
-## 6. Módulo Opcional de Automação
 
-O projeto inclui (ou descreve) um módulo opcional de monitoramento diário:
+The tests cover SQL cleaning, query execution and the read-only guarantee. They also run on every push through GitHub Actions.
 
-### Relatórios Diários
-- Resumo diário de TPV  
-- Variação vs D-1, D-7, D-30  
+## Known limitations and next steps
 
-### Alertas Automáticos
-Gatilhos quando:
-- TPV cai significativamente em relação ao histórico  
-- Ticket médio apresenta anomalias  
-- Segmentos específicos apresentam queda atípica  
+- Some questions get a reasonable but not ideal SQL. For example, "TPV by weekday" groups by date instead of weekday. Few-shot examples in the prompt would help.
+- `explain.py` is template-based. Asking the LLM for a narrative summary of the result would make it richer.
+- Alerts are computed for the last day in the dataset, not the current date.
 
-### Exemplos de alertas:
-- “O TPV do Produto A caiu –18% vs média de 14 dias; maior queda em payment_method = crédito.”  
-- “Average Ticket em businesses subiu +9% vs D-30; principal contribuição: product = POS.”  
----
-## 7. Screenshots
+## Built with
 
-### 7.1 Estado Inicial
-![img.png](inicial.png)
-
-
-### 7.2 Qual produto tem o maior TPV? 
-Resultado: "pos" com mais de 8M
-![img_2.png](img_2.png)
-![img_1.png](img_1.png)
-
-### 7.3 Como o TPV varia por dia da semana?
-Resultado: gráfico visual da variação. Aqui faltou trazer a perpectiva de dia de semana de fato.
-
-![img_4.png](img_4.png)
-![img_3.png](img_3.png)
-
-### 7.4 Quem tem maior Average Ticket: Individual ou Business?
-Resultado: PJ. Aqui faltou uma melhor direção para a visualição, i.e, o gráfico.
-![img_5.png](img_5.png)
-![img_6.png](img_6.png)
-
-### 7.5 Qual forma de pagamento tem maior TPV?
-Resultado: "uninformed". 
-![img_7.png](img_7.png)
-![img_8.png](img_8.png)
-
-### 7.6 Comparação TPV por produto.
-Resultado: comparação visual do TPV por produto.
-![img_9.png](img_9.png)
-![img_10.png](img_10.png)
-
-### 7.7 Average ticket por payment_method
-Resultado: ticket médio por cada método de pagamento.
-![img_11.png](img_11.png)
-![img_12.png](img_12.png)
-
-### 7.8 Impacto de installments (parcelas) no TPV
-Resultado: vissualização de o quanto as parcelas impactam no TPV
-![img_13.png](img_13.png)
-![img_14.png](img_14.png)
-
-### 7.9 TPV por price_tier
-Resultado: visualização do PTV por price_tier.
-![img_15.png](img_15.png)
-![img_16.png](img_16.png)
-
-### 7.10 Pergunta aberta: Qual a soma total transacionado? 
-Resultado: Pouco mais de 19,4M. Aqui precisaria revisar input. Pois a pergunta aberta some e permanece uma das opções do menu suspenso, mas ele executa o que foi pedido.
-![img_17.png](img_17.png)
-![img_18.png](img_18.png)
-
-### 7.11 Sistema de alertas
-Resultado: data analisada com sucesso, mas sem alerta gerado em função da data atual.
-![img_21.png](img_21.png)
-![img_22.png](img_22.png)
-
-### 7.3 Como o TPV varia por dia da semana?
+Python · Streamlit · DuckDB · Pandas · Plotly · Groq (Llama 3)
 
 ---
-## 8. Como o Agente Foi Construído
-Pesquisa e estudo para o entendimento básico de alguns tópicos necessários.
 
-
-### 8.1 Entendimento de Linguagem Natural
-O módulo NL→SQL utiliza:
-- prompts orientados ao schema  
-- templates de agregação  
-- detecção automática de métricas, segmentos e filtros  
-
-### 8.2 Execução das Consultas
-- Consultas executadas em DuckDB 
-- Pandas para transformações adicionais (datas, formatações, tipos numéricos)  
-
-### 8.3 Visualização
-- Seleção automática do tipo de gráfico baseada no formato do DataFrame  
-- Suporte a:
-  - gráficos de barra  
-  - gráficos de linha  
-  - gráficos de área  
-  - gráficos de pizza  
-
-### 8.4 Interface
-Interface minimalista construída em Streamlit, com:
-- tema escuro  
-- input "fixo" no rodapé (estilo chat)  
-- seções modulares para:  
-  - exibição do SQL gerado  
-  - tabela de resultados  
-  - KPIs principais  
-  - gráficos automáticos  
-  - explicação em linguagem natural  
-
-### 9.0 Autoria
-Desenvolvido por luan.caetano.camargo@gmail.com
-Melhorias podem e devem ser aplicadas, se desejável.
-Thaks!
-
+Developed by **Luan Caetano** as an operations/data analyst case study. AI assistants were used
+during development for research and styling support.
